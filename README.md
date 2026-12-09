@@ -6,7 +6,6 @@ Windows Direct2D/DirectWrite 렌더링을 위한 정적 래퍼 라이브러리�
 
 - `d2d::C_D2D_DEVICE` — D3D11/Direct2D/DirectWrite 공유 디바이스
 - `d2d::C_D2D_SWAP_TARGET` — HWND용 DXGI 스왑 체인과 Direct2D 타깃
-- `d2d::C_D2D_DRAW_CONTEXT` — 도형·텍스트 그리기 컨텍스트
 - `d2d::C_D2D_BRUSH_CACHE`, `d2d::C_D2D_TEXT` — 브러시와 텍스트 포맷 캐시
 - `d2d::C_D2D_TEXT_LAYOUT` — `IDWriteTextLayout` 소유, 줄 메트릭, 마지막 줄
   말줄임, UTF-16 양방향 hit-test, 서로게이트 안전 slice와 직접 draw

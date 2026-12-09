@@ -267,7 +267,6 @@
     <ClInclude Include="D2DSwapTarget.h" />
     <ClInclude Include="D2DBrushCache.h" />
     <ClInclude Include="D2DText.h" />
-    <ClInclude Include="D2DDrawContext.h" />
     <ClInclude Include="D2DGuiContext.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="pch.h" />
@@ -278,7 +277,6 @@
     <ClCompile Include="D2DSwapTarget.cpp" />
     <ClCompile Include="D2DBrushCache.cpp" />
     <ClCompile Include="D2DText.cpp" />
-    <ClCompile Include="D2DDrawContext.cpp" />
     <ClCompile Include="D2DGuiContext.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
