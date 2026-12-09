@@ -36,7 +36,7 @@ emergency break를 사용한다. 최대 표시 줄 수를 주면 실제 줄 높�
 - `Debug|Win32`, `Debug|x64`, `Release|Win32`, `Release|x64` 네 구성은 여전히
   `PrecompiledHeader=Use`다. `D2DGuiContext.cpp`만 프로젝트 항목 단위로
   `NotUsing`이 지정되어 있고, `D2DDevice.cpp`/`D2DSwapTarget.cpp`/
-  `D2DBrushCache.cpp`/`D2DText.cpp`/`D2DDrawContext.cpp`는 `pch.h`를
+  `D2DBrushCache.cpp`/`D2DText.cpp`는 `pch.h`를
   include하지 않으므로 이 네 구성으로 빌드하면 C1010이 발생할 수 있다(실측
   빌드 미검증).
 - `D2DWrapp.cpp`는 Visual Studio 템플릿이 생성한 빈 함수(`fnD2DWrapp`) 하나만
