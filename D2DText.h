@@ -55,8 +55,36 @@ namespace d2d
 	class C_D2D_TEXT
 	{
 	private:
+		// 그리기 레이아웃 캐시 항목 - 키 전체를 보관해 해시 일치 시 값으로 재검증한다.
+		struct _DRAW_ENTRY
+		{
+			IDWriteTextFormat* pFmt;
+			float fMaxW;
+			float fMaxH;
+			std::wstring sText;
+			Microsoft::WRL::ComPtr<IDWriteTextLayout> pLayout;
+			uint64_t uStamp;
+		};
+		// 측정 캐시 항목 - fMaxW 는 CreateLayout 과 같은 정규화(<=0 -> 100000) 후 값.
+		struct _MEASURE_ENTRY
+		{
+			IDWriteTextFormat* pFmt;
+			float fMaxW;
+			std::wstring sText;
+			D2D1_SIZE_F size;
+			uint64_t uStamp;
+		};
+
 		C_D2D_DEVICE* m_pOwner;
 		std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextFormat>> m_mapFormats;
+
+		// CEILING: 항목 수 상한 16384 + 단순 단계 제거(오래된 절반 삭제, 못 비우면 전체 삭제). 상한을 자주 넘기는
+		// 작업 집합이 생기면 LRU 리스트로 교체. 단일 UI 스레드 전제(락 없음).
+		static constexpr size_t kCacheCap = 16384;
+		std::unordered_map<uint64_t, _DRAW_ENTRY> m_mapDrawLayouts;
+		std::unordered_map<uint64_t, _MEASURE_ENTRY> m_mapMeasures;
+		uint64_t m_uDrawTick;		// 그리기 캐시 조회 횟수(항목 스탬프 기준)
+		uint64_t m_uMeasureTick;	// 측정 캐시 조회 횟수
 
 	public:
 		C_D2D_TEXT();
@@ -65,7 +93,9 @@ namespace d2d
 		bool Initialize(C_D2D_DEVICE* _pOwner);
 		void Shutdown();
 
-		// 폰트/크기/굵기 -> 포맷(캐시). _pFont 예: L"맑은 고딕". 정렬은 호출자가 SetTextAlignment.
+		// 폰트/크기/굵기 -> 포맷(캐시). _pFont 예: L"맑은 고딕".
+		// 반환 포맷은 바꾸지 않는다 - 포맷 포인터가 배치·폭 캐시의 키라서 SetTextAlignment 등으로 바꾸면 캐시된 배치가
+		// 옛 속성으로 남는다. 정렬·줄 간격은 CreateLayout 이 돌려준 배치에 설정한다.
 		IDWriteTextFormat* GetFormat(LPCWSTR _pFont, float _fSize,
 			DWRITE_FONT_WEIGHT _weight = DWRITE_FONT_WEIGHT_NORMAL);
 
@@ -74,7 +104,13 @@ namespace d2d
 		C_D2D_TEXT_LAYOUT CreateLayout(LPCWSTR _pText, IDWriteTextFormat* _pFormat,
 			float _fMaxWidth, float _fMaxHeight = 100000.0f, UINT32 _uMaxLines = 0);
 
-		// 텍스트 레이아웃 측정(DIP). _fMaxWidth<=0 이면 무제한.
+		// 텍스트 레이아웃 측정(DIP). _fMaxWidth<=0 이면 무제한. 같은 (포맷, 폭, 텍스트)는 캐시에서 반환.
 		D2D1_SIZE_F Measure(LPCWSTR _pText, IDWriteTextFormat* _pFormat, float _fMaxWidth = 0.0f);
+
+		// 그리기용 레이아웃(캐시). IDWriteFactory::CreateTextLayout 결과를 그대로(설정자 호출 없음) 반환한다 -
+		// D2D DrawText 가 내부에서 만드는 레이아웃과 같다. 반환 ComPtr 은 AddRef 된 참조라 이후 호출이
+		// 항목을 제거해도 그리는 동안 유효하다. 실패 시 nullptr.
+		Microsoft::WRL::ComPtr<IDWriteTextLayout> GetDrawLayout(IDWriteTextFormat* _pFormat,
+			const wchar_t* _pText, UINT32 _uLen, float _fMaxWidth, float _fMaxHeight);
 	};
 }

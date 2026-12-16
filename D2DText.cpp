@@ -3,6 +3,8 @@
 #include "D2DDevice.h"
 
 #include <algorithm>
+#include <bit>
+#include <cwchar>
 #include <limits>
 
 
@@ -18,6 +20,55 @@ namespace d2d
 		bool isLowSurrogate(wchar_t _ch)
 		{
 			return _ch >= 0xDC00 && _ch <= 0xDFFF;
+		}
+
+		// 64비트 FNV-1a. 고정 필드는 바이트 단위, 텍스트는 UTF-16 단위로 섞는다(키 전체를 따로 재검증).
+		constexpr uint64_t kFnvPrime = 1099511628211ULL;
+		constexpr uint64_t kFnvOffset = 14695981039346656037ULL;
+
+		uint64_t fnvAppend(uint64_t _uHash, uint64_t _uValue, int _nBytes)
+		{
+			for (int i = 0; i < _nBytes; ++i)
+			{
+				_uHash ^= (_uValue >> (8 * i)) & 0xFFull;
+				_uHash *= kFnvPrime;
+			}
+			return _uHash;
+		}
+
+		uint64_t fnvText(uint64_t _uHash, const wchar_t* _pText, size_t _nLen)
+		{
+			for (size_t i = 0; i < _nLen; ++i)
+			{
+				_uHash ^= static_cast<uint64_t>(_pText[i]);
+				_uHash *= kFnvPrime;
+			}
+			return _uHash;
+		}
+
+		// 부동소수는 비트 비교(해시가 비트 기준이므로 -0/NaN 도 일치 판정을 같게 한다).
+		uint32_t floatBits(float _fValue)
+		{
+			return std::bit_cast<uint32_t>(_fValue);
+		}
+
+		bool sameText(const std::wstring& _sText, const wchar_t* _pText, size_t _nLen)
+		{
+			return _sText.size() == _nLen && (_nLen == 0 || ::wmemcmp(_sText.data(), _pText, _nLen) == 0);
+		}
+
+		// 항목 수가 상한에 닿았을 때 호출. 최근 cap/2 조회 안에 쓰이지 않은 항목을 지우고, 하나도 못 지우면 전체 삭제.
+		template <class MAP>
+		void evictStale(MAP* _pMap, uint64_t _uTick, size_t _uCap)
+		{
+			const uint64_t uWindow = _uCap / 2;
+			const size_t nBefore = _pMap->size();
+			if (_uTick > uWindow)
+			{
+				const uint64_t uLimit = _uTick - uWindow;
+				std::erase_if(*_pMap, [uLimit](const auto& _it) { return _it.second.uStamp < uLimit; });
+			}
+			if (_pMap->size() == nBefore) { _pMap->clear(); }
 		}
 	}
 
@@ -113,6 +164,8 @@ namespace d2d
 
 	C_D2D_TEXT::C_D2D_TEXT()
 		: m_pOwner(nullptr)
+		, m_uDrawTick(0)
+		, m_uMeasureTick(0)
 	{
 	}
 
@@ -130,6 +183,9 @@ namespace d2d
 
 	void C_D2D_TEXT::Shutdown()
 	{
+		// 레이아웃이 포맷을 참조하므로 포맷보다 먼저 비운다.
+		m_mapDrawLayouts.clear();
+		m_mapMeasures.clear();
 		m_mapFormats.clear();
 		m_pOwner = nullptr;
 	}
@@ -212,6 +268,108 @@ namespace d2d
 		D2D1_SIZE_F size{ 0.0f, 0.0f };
 		if (m_pOwner == nullptr || _pText == nullptr || _pFormat == nullptr) { return size; }
 
-		return CreateLayout(_pText, _pFormat, _fMaxWidth).Measure();
+		// 키 폭은 CreateLayout 과 같은 정규화(<=0 -> 100000). 조회는 할당 없음(해시 -> 키 재검증).
+		const float fMaxW = (_fMaxWidth > 0.0f) ? _fMaxWidth : 100000.0f;
+		const size_t nLen = ::wcslen(_pText);
+		uint64_t uHash = fnvAppend(kFnvOffset, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(_pFormat)), 8);
+		uHash = fnvAppend(uHash, floatBits(fMaxW), 4);
+		uHash = fnvText(uHash, _pText, nLen);
+		const uint64_t uTick = ++m_uMeasureTick;
+
+		const auto it = m_mapMeasures.find(uHash);
+		if (it != m_mapMeasures.end())
+		{
+			_MEASURE_ENTRY& e = it->second;
+			if (e.pFmt == _pFormat && floatBits(e.fMaxW) == floatBits(fMaxW) && sameText(e.sText, _pText, nLen))
+			{
+				e.uStamp = uTick;
+				return e.size;
+			}
+		}
+
+		// 미스 - 기존 경로 그대로 계산(캐시 값이 비트 단위로 같다). 생성 실패는 캐시하지 않는다.
+		const C_D2D_TEXT_LAYOUT layout = CreateLayout(_pText, _pFormat, _fMaxWidth);
+		size = layout.Measure();
+		if (!layout.IsValid()) { return size; }
+
+		if (it != m_mapMeasures.end())
+		{
+			// 해시 일치 + 키 불일치 - 그 자리를 덮어쓴다.
+			_MEASURE_ENTRY& e = it->second;
+			e.pFmt = _pFormat;
+			e.fMaxW = fMaxW;
+			e.sText.assign(_pText, nLen);
+			e.size = size;
+			e.uStamp = uTick;
+			return size;
+		}
+		if (m_mapMeasures.size() >= kCacheCap) { evictStale(&m_mapMeasures, uTick, kCacheCap); }
+		_MEASURE_ENTRY e;
+		e.pFmt = _pFormat;
+		e.fMaxW = fMaxW;
+		e.sText.assign(_pText, nLen);
+		e.size = size;
+		e.uStamp = uTick;
+		m_mapMeasures.emplace(uHash, std::move(e));
+		return size;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	// 그리기용 레이아웃 캐시. 같은 (포맷, 최대 폭/높이, 텍스트)면 DirectWrite 레이아웃을 재사용한다.
+	//------------------------------------------------------------------------------------------------
+	Microsoft::WRL::ComPtr<IDWriteTextLayout> C_D2D_TEXT::GetDrawLayout(IDWriteTextFormat* _pFormat,
+		const wchar_t* _pText, UINT32 _uLen, float _fMaxWidth, float _fMaxHeight)
+	{
+		Microsoft::WRL::ComPtr<IDWriteTextLayout> pRet;
+		if (m_pOwner == nullptr || _pText == nullptr || _pFormat == nullptr) { return pRet; }
+
+		uint64_t uHash = fnvAppend(kFnvOffset, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(_pFormat)), 8);
+		uHash = fnvAppend(uHash, floatBits(_fMaxWidth), 4);
+		uHash = fnvAppend(uHash, floatBits(_fMaxHeight), 4);
+		uHash = fnvText(uHash, _pText, _uLen);
+		const uint64_t uTick = ++m_uDrawTick;
+
+		const auto it = m_mapDrawLayouts.find(uHash);
+		if (it != m_mapDrawLayouts.end())
+		{
+			_DRAW_ENTRY& e = it->second;
+			if (e.pFmt == _pFormat && floatBits(e.fMaxW) == floatBits(_fMaxWidth)
+				&& floatBits(e.fMaxH) == floatBits(_fMaxHeight) && sameText(e.sText, _pText, _uLen))
+			{
+				e.uStamp = uTick;
+				return e.pLayout;
+			}
+		}
+
+		IDWriteFactory* pDW = m_pOwner->GetDWrite();
+		if (pDW == nullptr) { return pRet; }
+		Microsoft::WRL::ComPtr<IDWriteTextLayout> pNew;
+		if (FAILED(pDW->CreateTextLayout(_pText, _uLen, _pFormat, _fMaxWidth, _fMaxHeight, pNew.GetAddressOf())))
+		{
+			return pRet;
+		}
+
+		if (it != m_mapDrawLayouts.end())
+		{
+			// 해시 일치 + 키 불일치 - 그 자리를 덮어쓴다.
+			_DRAW_ENTRY& e = it->second;
+			e.pFmt = _pFormat;
+			e.fMaxW = _fMaxWidth;
+			e.fMaxH = _fMaxHeight;
+			e.sText.assign(_pText, _uLen);
+			e.pLayout = pNew;
+			e.uStamp = uTick;
+			return pNew;
+		}
+		if (m_mapDrawLayouts.size() >= kCacheCap) { evictStale(&m_mapDrawLayouts, uTick, kCacheCap); }
+		_DRAW_ENTRY e;
+		e.pFmt = _pFormat;
+		e.fMaxW = _fMaxWidth;
+		e.fMaxH = _fMaxHeight;
+		e.sText.assign(_pText, _uLen);
+		e.pLayout = pNew;
+		e.uStamp = uTick;
+		m_mapDrawLayouts.emplace(uHash, std::move(e));
+		return pNew;
 	}
 }

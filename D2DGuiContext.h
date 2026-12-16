@@ -54,6 +54,56 @@ namespace d2d
 		dxgui::_DXG_POINT m_LastLDownPos;
 		bool m_bDblClick;		// 이번 프레임 더블클릭(좌)
 
+		// ── 프레임 기록 - 출력 op 인자 스트림이 직전 표시 프레임과 같으면 BeginDraw/EndDraw/Present 를 건너뛴다 ──
+		// CEILING: 기록 버퍼 = 창마다 그리기 기록 약 2프레임분(cur+prev)의 메모리. 판정 단위가 프레임 전체라
+		//          한 픽셀만 달라도 창 전체를 다시 그린다. 병목 시 영역별 기록·부분 갱신으로 상향.
+		enum E_REC_OP : uint8_t
+		{
+			REC_CLEAR = 1,
+			REC_TEXT,
+			REC_FILL_RECT,
+			REC_RECT_OUTLINE,
+			REC_LINE,
+			REC_FILL_ROUND_RECT,
+			REC_ROUND_RECT_OUTLINE,
+			REC_PUSH_CLIP,
+			REC_POP_CLIP,
+			REC_FILL_QUAD,
+			REC_FILL_TRIANGLE,
+			REC_FILL_CIRCLE,
+			REC_DRAW_CIRCLE,
+		};
+		bool m_bRecording;		// BeginRecord~EndRecord 사이 true - 출력 op 는 그리지 않고 기록만 한다
+		bool m_bForceNext;		// true 면 다음 EndRecord 는 무조건 "그려야 함"
+		// 같은 프레임이어도 마지막 표시 뒤 이 시간이 지나면 한 번 실제로 그린다 - 운영체제·원격 데스크톱이 화면을
+		// 다시 구성하며 무효화를 보내지 않는 경우에도 낡은 화면이 이 시간 넘게 남지 않게 하는 상한.
+		static constexpr uint64_t kRecMaxSkipMs = 2000;
+		uint64_t m_nRecCommitMs;	// 마지막 CommitRecord(실제 표시) 시각 GetTickCount64
+		std::vector<uint8_t> m_vRecCur;		// 이번 프레임 기록(용량 재사용)
+		std::vector<uint8_t> m_vRecPrev;	// 직전에 표시한 프레임 기록
+		std::vector<wchar_t> m_vRecText;	// Replay 문자열 복원 스크래치(정렬된 NUL 종단 사본)
+		// 마지막 CommitRecord 시점의 D3D 디바이스 - 비교용 주소만(참조 미보유). 교체 뒤 같은 주소가 재사용되면
+		// 놓칠 수 있으나 kRecMaxSkipMs 안에 다시 그려진다.
+		const ID3D11Device* m_pRecDevice;
+
+		void recBytes_(const void* _pBytes, size_t _nBytes);	// m_vRecCur 끝에 원시 바이트 추가
+
+		// 출력 op 의 실제 D2D 호출 본체. 비기록 시 공개 op 가 곧바로 부르고, Replay 가 기록을 풀어 부른다.
+		void clear_(uint32_t _argb);
+		void drawText_(dxgui::FontHandle _hFont, dxgui::_DXG_POINT _pos,
+			const wchar_t* _pText, dxgui::_DXG_COLOR _color, float _fScale);
+		void fillRect_(const dxgui::_DXG_RECT& _rect, dxgui::_DXG_COLOR _color);
+		void drawRectOutline_(const dxgui::_DXG_RECT& _rect, dxgui::_DXG_COLOR _color, float _fThickness);
+		void drawLine_(dxgui::_DXG_POINT _a, dxgui::_DXG_POINT _b, dxgui::_DXG_COLOR _color, float _fThickness);
+		void fillRoundRect_(const dxgui::_DXG_RECT& _rect, float _fRadius, dxgui::_DXG_COLOR _color);
+		void drawRoundRectOutline_(const dxgui::_DXG_RECT& _rect, float _fRadius, dxgui::_DXG_COLOR _color, float _fThickness);
+		void pushClipRect_(const dxgui::_DXG_RECT& _rect);
+		void popClipRect_();
+		void fillQuad_(const dxgui::_DXG_POINT _pts[4], dxgui::_DXG_COLOR _color);
+		void fillTriangle_(const dxgui::_DXG_POINT _pts[3], dxgui::_DXG_COLOR _color);
+		void fillCircle_(dxgui::_DXG_POINT _c, float _fRadius, dxgui::_DXG_COLOR _color);
+		void drawCircle_(dxgui::_DXG_POINT _c, float _fRadius, dxgui::_DXG_COLOR _color, float _fThickness);
+
 		ID2D1SolidColorBrush* brush_(uint32_t _argb);
 		IDWriteTextFormat*    fmt_(dxgui::FontHandle _h, float _fScale);
 		void fillPolygon_(const D2D1_POINT_2F* _pPts, UINT _uCount, uint32_t _argb);
@@ -64,6 +114,21 @@ namespace d2d
 		// 프레임 바인드(타겟 DC 갱신). _pTarget 은 BeginDraw 상태여야 한다.
 		void Bind(C_D2D_DEVICE* _pDevice, C_D2D_SWAP_TARGET* _pTarget,
 			C_D2D_BRUSH_CACHE* _pBrush, C_D2D_TEXT* _pText);
+		// 타겟 DC 를 직접 받는 바인드(오프스크린 시험용). _pDC 는 호출자가 BeginDraw 한다.
+		void Bind(C_D2D_DEVICE* _pDevice, ID2D1DeviceContext* _pDC,
+			C_D2D_BRUSH_CACHE* _pBrush, C_D2D_TEXT* _pText);
+
+		// ── 프레임 기록(호스트 render_ 전용) ──
+		// Bind 직후 호출: 기록 시작. 헤더 = 타겟 픽셀 크기 + DPI. 이후 출력 op 는 기록만 하고 D2D 를 부르지 않는다.
+		void BeginRecord(uint32_t _uPxW, uint32_t _uPxH, float _fDpi);
+		// 기록 종료. true = 그려야 함(강제·첫 프레임·크기/DPI/내용 변화·디바이스 교체), false = 직전 표시 프레임과 같음.
+		bool EndRecord();
+		// 기록한 op 를 순서대로 실제 D2D 로 그린다. 타겟의 BeginDraw~EndDraw 사이에서 호출.
+		void Replay();
+		// 표시(Present) 성공 뒤 호출: 이번 기록을 직전 프레임으로 승격.
+		void CommitRecord();
+		// 다음 EndRecord 를 무조건 true 로(리사이즈·표시 실패 등으로 화면 내용을 보장 못 할 때).
+		void InvalidateRecord() { m_bForceNext = true; }
 
 		// 타겟 클리어(프레임 시작). IDrawContext 위젯 프리미티브 아님 - 호스트 프레임 op.
 		void Clear(uint32_t _argb);

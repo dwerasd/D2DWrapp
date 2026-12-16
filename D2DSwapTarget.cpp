@@ -15,6 +15,7 @@ namespace d2d
 		, m_uHeight(0)
 		, m_fDpi(96.0f)
 		, m_bInDraw(false)
+		, m_bLastPresentOk(false)
 	{
 	}
 
@@ -24,7 +25,7 @@ namespace d2d
 	}
 
 	//------------------------------------------------------------------------------------------------
-	// flip-model 스왑체인 — BGRA, 2버퍼, FLIP_DISCARD, waitable(저지연 페이싱).
+	// flip-model 스왑체인 - BGRA, 2버퍼, FLIP_DISCARD, waitable(저지연 페이싱).
 	//------------------------------------------------------------------------------------------------
 	bool C_D2D_SWAP_TARGET::createSwapChain_()
 	{
@@ -133,7 +134,7 @@ namespace d2d
 	}
 
 	//------------------------------------------------------------------------------------------------
-	// 리사이즈 — 타겟 해제 후 ResizeBuffers, 타겟 재생성.
+	// 리사이즈 - 타겟 해제 후 ResizeBuffers, 타겟 재생성.
 	//------------------------------------------------------------------------------------------------
 	void C_D2D_SWAP_TARGET::Resize(UINT _uWidth, UINT _uHeight)
 	{
@@ -161,7 +162,7 @@ namespace d2d
 	bool C_D2D_SWAP_TARGET::BeginDraw()
 	{
 		if (m_pDC == nullptr || m_pTargetBitmap == nullptr) { return false; }
-		// 저지연 페이싱 — 다음 프레임 준비될 때까지 대기(CPU 양보).
+		// 저지연 페이싱 - 다음 프레임 준비될 때까지 대기(CPU 양보).
 		if (m_hWaitable != nullptr) { ::WaitForSingleObjectEx(m_hWaitable, 1000, TRUE); }
 		m_pDC->BeginDraw();
 		m_bInDraw = true;
@@ -175,11 +176,13 @@ namespace d2d
 	{
 		if (!m_bInDraw) { return true; }
 		m_bInDraw = false;
+		m_bLastPresentOk = false;
 
 		const HRESULT hrEnd = m_pDC->EndDraw();
 		if (hrEnd == D2DERR_RECREATE_TARGET) { return false; }
 
 		const HRESULT hrPresent = m_pSwapChain->Present(_uSync, 0);
+		m_bLastPresentOk = (hrPresent == S_OK);
 		if (hrPresent == DXGI_ERROR_DEVICE_REMOVED || hrPresent == DXGI_ERROR_DEVICE_RESET)
 		{
 			return false;
@@ -188,7 +191,7 @@ namespace d2d
 	}
 
 	//------------------------------------------------------------------------------------------------
-	// 디바이스 로스 복구 — Owner->HandleDeviceLost() 후 호출. 스왑체인/타겟/DC 재생성.
+	// 디바이스 로스 복구 - Owner->HandleDeviceLost() 후 호출. 스왑체인/타겟/DC 재생성.
 	//------------------------------------------------------------------------------------------------
 	void C_D2D_SWAP_TARGET::RecreateAfterDeviceLost()
 	{

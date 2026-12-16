@@ -25,6 +25,7 @@ namespace d2d
 		UINT  m_uHeight;
 		float m_fDpi;
 		bool  m_bInDraw;
+		bool  m_bLastPresentOk;	// 직전 EndDraw 의 Present 가 S_OK 였나(화면에 실제로 나갔나)
 
 		bool createSwapChain_();
 		bool createTargetBitmap_();	// 백버퍼 -> DXGI 표면 -> D2D 비트맵 -> SetTarget
@@ -41,13 +42,17 @@ namespace d2d
 		void SetDpi(float _fDpi);					// WM_DPICHANGED
 
 		// 프레임. BeginDraw 는 waitable 대기 후 BeginDraw. EndDraw 는 Present 후 반환검사.
-		// EndDraw 가 false 면 디바이스 로스 — 소비자는 Owner->HandleDeviceLost() +
+		// EndDraw 가 false 면 디바이스 로스 - 소비자는 Owner->HandleDeviceLost() +
 		// 전 SWAP_TARGET RecreateAfterDeviceLost() 후 다음 프레임 재draw.
 		bool BeginDraw();
 		bool EndDraw(UINT _uSync);
 
 		void RecreateAfterDeviceLost();	// 디바이스 재생성 후 스왑체인/타겟 다시 만들기
 
+		// BeginDraw 가 거절하지 않는 상태(DC 와 타겟 비트맵 존재) - 기록 단계에서 BeginDraw 를 미루기 위한 사전 판정
+		bool IsReady() const { return m_pDC != nullptr && m_pTargetBitmap != nullptr; }
+		// 직전 EndDraw 가 Present 까지 S_OK 로 마쳤나 - 아니면 그 프레임은 화면에 없다고 보고 기록을 확정하지 않는다
+		bool LastPresentOk() const { return m_bLastPresentOk; }
 		ID2D1DeviceContext* GetDC()     const { return m_pDC.Get(); }
 		UINT  GetWidth()  const { return m_uWidth; }		// 픽셀
 		UINT  GetHeight() const { return m_uHeight; }		// 픽셀
