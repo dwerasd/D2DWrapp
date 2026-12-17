@@ -136,9 +136,86 @@ namespace d2d
 
 	void C_DRAW_CONTEXT_D2D::Replay()
 	{
-		if (m_vRecCur.size() < kRecHeaderBytes) { return; }
-		const uint8_t* const pEnd = m_vRecCur.data() + m_vRecCur.size();
-		_REC_READER rd_{ m_vRecCur.data() + kRecHeaderBytes };
+		this->replayBuf_(m_vRecCur);
+	}
+
+	bool C_DRAW_CONTEXT_D2D::ShownHeader(uint32_t* _pW, uint32_t* _pH, float* _pDpi, long long* _pAgeMs) const
+	{
+		if (m_vRecPrev.size() < kRecHeaderBytes) { return false; }
+		_REC_READER rd_{ m_vRecPrev.data() };
+		const uint32_t uW = rd_.Get<uint32_t>();
+		const uint32_t uH = rd_.Get<uint32_t>();
+		const float fDpi = rd_.Get<float>();
+		if (_pW != nullptr) { *_pW = uW; }
+		if (_pH != nullptr) { *_pH = uH; }
+		if (_pDpi != nullptr) { *_pDpi = fDpi; }
+		if (_pAgeMs != nullptr) { *_pAgeMs = static_cast<long long>(::GetTickCount64() - m_nRecCommitMs); }
+		return true;
+	}
+
+	HRESULT C_DRAW_CONTEXT_D2D::CaptureShownToCpu(ID2D1DeviceContext* _pDC, const D2D1_RECT_U* _pCropPx, ID2D1Bitmap1** _ppOut)
+	{
+		if (_pDC == nullptr || _ppOut == nullptr) { return E_POINTER; }
+		*_ppOut = nullptr;
+		if (m_bRecording) { return E_ILLEGAL_METHOD_CALL; }	// 기록 중(렌더 안)에는 부르지 않는다
+		uint32_t uW = 0;
+		uint32_t uH = 0;
+		float fDpi = 96.0f;
+		if (!this->ShownHeader(&uW, &uH, &fDpi, nullptr) || uW <= 1 || uH <= 1) { return S_FALSE; }
+		if (!(fDpi > 0.0f)) { fDpi = 96.0f; }
+
+		// 자르기 사각형 - 기록 크기로 자른다. 비면 S_FALSE
+		D2D1_RECT_U rcSrc_ = D2D1::RectU(0, 0, uW, uH);
+		if (_pCropPx != nullptr)
+		{
+			rcSrc_.left   = (_pCropPx->left < uW) ? _pCropPx->left : uW;
+			rcSrc_.top    = (_pCropPx->top < uH) ? _pCropPx->top : uH;
+			rcSrc_.right  = (_pCropPx->right < uW) ? _pCropPx->right : uW;
+			rcSrc_.bottom = (_pCropPx->bottom < uH) ? _pCropPx->bottom : uH;
+			if (rcSrc_.right <= rcSrc_.left || rcSrc_.bottom <= rcSrc_.top) { return S_FALSE; }
+		}
+
+		const D2D1_PIXEL_FORMAT pf_ = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+		Microsoft::WRL::ComPtr<ID2D1Bitmap1> pOff_;
+		const D2D1_BITMAP_PROPERTIES1 bpOff_ = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, pf_, fDpi, fDpi);
+		HRESULT hr = _pDC->CreateBitmap(D2D1::SizeU(uW, uH), nullptr, 0, &bpOff_, &pOff_);
+		if (FAILED(hr)) { return hr; }
+
+		// 대상·DPI·바인드 DC 를 잠시 바꿔 직전 표시 기록을 다시 그린다 - 끝나면 전부 되돌린다
+		Microsoft::WRL::ComPtr<ID2D1Image> pOldTarget_;
+		_pDC->GetTarget(&pOldTarget_);
+		float fOldDpiX = 96.0f;
+		float fOldDpiY = 96.0f;
+		_pDC->GetDpi(&fOldDpiX, &fOldDpiY);
+		ID2D1DeviceContext* const pOldBound_ = m_pDC;
+		m_pDC = _pDC;
+		_pDC->SetTarget(pOff_.Get());
+		_pDC->SetDpi(fDpi, fDpi);
+		_pDC->BeginDraw();
+		this->replayBuf_(m_vRecPrev);
+		hr = _pDC->EndDraw();
+		_pDC->SetTarget(pOldTarget_.Get());
+		_pDC->SetDpi(fOldDpiX, fOldDpiY);
+		m_pDC = pOldBound_;
+		if (FAILED(hr)) { return hr; }
+
+		Microsoft::WRL::ComPtr<ID2D1Bitmap1> pCpu_;
+		const D2D1_BITMAP_PROPERTIES1 bpCpu_ = D2D1::BitmapProperties1(
+			D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, pf_, fDpi, fDpi);
+		hr = _pDC->CreateBitmap(D2D1::SizeU(rcSrc_.right - rcSrc_.left, rcSrc_.bottom - rcSrc_.top), nullptr, 0, &bpCpu_, &pCpu_);
+		if (FAILED(hr)) { return hr; }
+		const D2D1_POINT_2U ptDst_ = D2D1::Point2U(0, 0);
+		hr = pCpu_->CopyFromBitmap(&ptDst_, pOff_.Get(), &rcSrc_);
+		if (FAILED(hr)) { return hr; }
+		*_ppOut = pCpu_.Detach();
+		return S_OK;
+	}
+
+	void C_DRAW_CONTEXT_D2D::replayBuf_(const std::vector<uint8_t>& _vRec)
+	{
+		if (_vRec.size() < kRecHeaderBytes) { return; }
+		const uint8_t* const pEnd = _vRec.data() + _vRec.size();
+		_REC_READER rd_{ _vRec.data() + kRecHeaderBytes };
 		while (rd_.p < pEnd)
 		{
 			switch (rd_.Get<uint8_t>())

@@ -87,6 +87,7 @@ namespace d2d
 		const ID3D11Device* m_pRecDevice;
 
 		void recBytes_(const void* _pBytes, size_t _nBytes);	// m_vRecCur 끝에 원시 바이트 추가
+		void replayBuf_(const std::vector<uint8_t>& _vRec);		// 기록 버퍼 하나를 순서대로 실제 D2D 로 그린다(Replay·갈무리 공용)
 
 		// 출력 op 의 실제 D2D 호출 본체. 비기록 시 공개 op 가 곧바로 부르고, Replay 가 기록을 풀어 부른다.
 		void clear_(uint32_t _argb);
@@ -129,6 +130,14 @@ namespace d2d
 		void CommitRecord();
 		// 다음 EndRecord 를 무조건 true 로(리사이즈·표시 실패 등으로 화면 내용을 보장 못 할 때).
 		void InvalidateRecord() { m_bForceNext = true; }
+
+		// ── 표시 프레임 갈무리(주문 스냅숏, UI 스레드 전용) ──
+		// 직전에 표시한 프레임(CommitRecord 로 승격된 기록)의 머리 - 픽셀 크기·DPI·표시 뒤 경과 ms. 기록이 없으면 false
+		bool ShownHeader(uint32_t* _pW, uint32_t* _pH, float* _pDpi, long long* _pAgeMs) const;
+		// 직전에 표시한 프레임을 오프스크린 대상에 다시 그려 CPU 읽기 비트맵(CPU_READ|CANNOT_DRAW)으로 복사한다. 맵은 호출자가 한다.
+		// _pDC = 그 창의 장치 문맥(BeginDraw 밖). _pCropPx = 자를 픽셀 사각형(nullptr = 전체).
+		// S_FALSE = 기록 없음 또는 1x1 이하, E_POINTER = _pDC/_ppOut 이 nullptr. 실패해도 _pDC 의 대상·DPI 와 바인드 DC 는 원래대로 되돌린다
+		HRESULT CaptureShownToCpu(ID2D1DeviceContext* _pDC, const D2D1_RECT_U* _pCropPx, ID2D1Bitmap1** _ppOut);
 
 		// 타겟 클리어(프레임 시작). IDrawContext 위젯 프리미티브 아님 - 호스트 프레임 op.
 		void Clear(uint32_t _argb);
